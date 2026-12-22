@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Office" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">#7C8CFF</item>
+        <item name="colorOnPrimary">#0B1020</item>
+        <item name="colorSecondary">#5AA9FF</item>
+        <item name="android:windowBackground">#0E1220</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <item name="android:colorAccent">#7C8CFF</item>
+        <item name="android:textColorPrimary">#F2F4FF</item>
+        <item name="android:textColorSecondary">#A6B0CC</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>
