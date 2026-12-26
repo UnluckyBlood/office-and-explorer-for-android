@@ -26,6 +26,10 @@ import java.util.concurrent.Executors
 /** Built-in dark-chrome HTML reader used when an .html/.htm file is tapped. */
 class HtmlViewerActivity : AppCompatActivity() {
 
+    private val sourceEditor = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { if (it.resultCode == RESULT_OK) sourceUri?.let { uri -> loadHtml(uri) } }
+
     private lateinit var webView: WebView
     private lateinit var overlay: LinearLayout
     private lateinit var overlayText: TextView
@@ -67,7 +71,12 @@ class HtmlViewerActivity : AppCompatActivity() {
         val toolbar = explorerToolbar(
             title = "HTML",
             showBack = true,
-            actions = listOf(ToolAction(iconRes = R.drawable.ic_open_in_new) { openInBrowser() })
+            actions = listOf(
+                ToolAction(iconRes = R.drawable.ic_edit) {
+                    sourceEditor.launch(TextViewerActivity.intent(this, uri, name))
+                },
+                ToolAction(iconRes = R.drawable.ic_open_in_new) { openInBrowser() }
+            )
         )
         val titles = toolbar.getChildAt(1) as LinearLayout
         titles.removeAllViews()

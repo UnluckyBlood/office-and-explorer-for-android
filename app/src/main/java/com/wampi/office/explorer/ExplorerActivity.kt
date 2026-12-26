@@ -1351,7 +1351,10 @@ class ExplorerActivity : AppCompatActivity() {
                 }.onFailure { resumeRefreshPending = false; toast("Не удалось открыть редактор кода") }
             }
             ext == "html" || ext == "htm" -> startActivity(HtmlViewerActivity.intent(this, uri, item.name))
-            ext in TEXT_EXTENSIONS -> startActivity(TextViewerActivity.intent(this, uri, item.name))
+            ext in TEXT_EXTENSIONS -> {
+                resumeRefreshPending = true
+                startActivity(TextViewerActivity.intent(this, uri, item.name))
+            }
             else -> openExternally(item, chooser = false)
         }
     }
@@ -1401,6 +1404,30 @@ class ExplorerActivity : AppCompatActivity() {
     }
 
     // ------------------------------------------------------------------ file operations
+
+    private fun createTextDialog() {
+        val dir = currentDir() ?: return
+        showInputDialog("Новый текстовый файл", "Например, заметки.md", "") { input ->
+            val raw = input.trim()
+            if (raw.isEmpty() || raw.endsWith('.') || raw.any { it == '/' || it == '\\' || it.isISOControl() }) {
+                toast("Введите корректное имя файла")
+                return@showInputDialog
+            }
+            val name = if ('.' in raw) raw else "$raw.txt"
+            val ext = FileOps.extension(name)
+            if (ext !in TEXT_EXTENSIONS && ext != "html" && ext != "htm") {
+                toast("Укажите текстовое расширение, например txt, md или csv")
+                return@showInputDialog
+            }
+            runTask("Создаём файл…", {
+                check(name.lowercase() !in FileOps.existingNames(dir)) { "Это имя уже занято" }
+                FileOps.createFileExact(this, dir, name) ?: error("Не удалось создать файл")
+            }, onSuccess = { file ->
+                resumeRefreshPending = true
+                startActivity(TextViewerActivity.intent(this, file.uri, FileOps.name(file)))
+            }, onError = { toast("Ошибка: $it") })
+        }
+    }
 
     private fun createFolderDialog() {
         val dir = currentDir() ?: return
@@ -2606,6 +2633,7 @@ class ExplorerActivity : AppCompatActivity() {
         val entries = arrayListOf<Pair<String, () -> Unit>>(
             "Перейти к папке…" to { showQuickNavDialog() },
             "Новая папка" to { createFolderDialog() },
+            "Новый текстовый файл" to { createTextDialog() },
             "Выбрать всё" to { selectAll() },
             "Сортировка" to { showSortDialog() },
             "Вид: ${if (gridMode) "сетка" else "список"}" to { toggleLayoutMode() },
@@ -3052,7 +3080,7 @@ class ExplorerActivity : AppCompatActivity() {
         private var clipboard: ClipState? = null
 
         private val TEXT_EXTENSIONS = setOf(
-            "txt", "md", "json", "xml", "csv", "log", "ini", "cfg", "conf", "yml", "yaml",
+            "txt", "md", "json", "xml", "csv", "tsv", "log", "ini", "cfg", "conf", "yml", "yaml",
             "js", "ts", "css", "kt", "java", "c", "cpp", "h", "properties", "sql", "sh", "bat"
         )
         private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "svg")
