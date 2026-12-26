@@ -38,7 +38,8 @@ object XlsxEngine {
             Xml.descendants(root, OoxmlNs.S, "c").forEach { cell ->
                 val ref = cell.getAttribute("r").uppercase()
                 val parsed = parseRef(ref) ?: return@forEach
-                val value = readCellValue(cell, shared)
+                val formula = Xml.firstChild(cell, OoxmlNs.S, "f")?.textContent
+                val value = if (!formula.isNullOrBlank()) "=$formula" else readCellValue(cell, shared)
                 if (value.isNotEmpty()) {
                     cells[ref] = value
                     if (parsed.first > maxRow) maxRow = parsed.first
@@ -219,23 +220,22 @@ object XlsxEngine {
         Xml.children(cell).forEach { child ->
             if (child.namespaceURI == OoxmlNs.S && Xml.local(child) in setOf("v", "f", "is")) cell.removeChild(child)
         }
-        val trimmed = value.trim()
-        if (trimmed.isEmpty()) {
+        if (value.isEmpty()) {
             cell.removeAttribute("t")
             if (style == null && cell.attributes.length <= 1) row.removeChild(cell)
             return
         }
-        if (trimmed.startsWith("=") && trimmed.length > 1) {
+        if (value.startsWith("=") && value.length > 1) {
             cell.removeAttribute("t")
             val formula = doc.createElementNS(OoxmlNs.S, "f")
-            formula.appendChild(doc.createTextNode(trimmed.substring(1)))
+            formula.appendChild(doc.createTextNode(value.substring(1)))
             cell.appendChild(formula)
             return
         }
-        if (isNumeric(trimmed)) {
+        if (isNumeric(value)) {
             cell.removeAttribute("t")
             val v = doc.createElementNS(OoxmlNs.S, "v")
-            v.appendChild(doc.createTextNode(trimmed))
+            v.appendChild(doc.createTextNode(value))
             cell.appendChild(v)
             return
         }
@@ -243,7 +243,7 @@ object XlsxEngine {
         val isEl = doc.createElementNS(OoxmlNs.S, "is")
         val t = doc.createElementNS(OoxmlNs.S, "t")
         Xml.setAttribute(t, OoxmlNs.XML, "xml:space", "preserve")
-        t.appendChild(doc.createTextNode(trimmed))
+        t.appendChild(doc.createTextNode(value))
         isEl.appendChild(t)
         cell.appendChild(isEl)
     }
@@ -422,13 +422,30 @@ function exitEdit() {
   document.querySelectorAll('.sheet td').forEach(function(td) { td.contentEditable = 'false'; });
   if (window.AndroidDoc) window.AndroidDoc.onModeChanged(false);
 }
-function normalize(text) { return String(text || '').replace(/\u00a0/g, ' ').replace(/\s*\n\s*/g, ' ').trim(); }
+// Keep keyboard navigation inside the visible worksheet.
+document.addEventListener('keydown', function(e) {
+  if (!editing || e.isComposing || (e.key !== 'Enter' && e.key !== 'Tab')) return;
+  const td = e.target.closest('.grid td');
+  if (!td) return;
+  e.preventDefault();
+  const step = e.shiftKey ? -1 : 1;
+  const row = td.parentElement;
+  const nextRow = e.key === 'Enter' ? row.sectionRowIndex + step : row.sectionRowIndex;
+  const nextCol = e.key === 'Tab' ? td.cellIndex + step : td.cellIndex;
+  const targetRow = row.parentElement.rows[nextRow];
+  const next = targetRow && targetRow.cells[nextCol];
+  if (next && next.tagName === 'TD') {
+    next.focus();
+    window.getSelection().selectAllChildren(next);
+    next.scrollIntoView({block:'nearest', inline:'nearest'});
+  }
+});
 function collect() {
   const edits = [];
   document.querySelectorAll('.sheet').forEach(function(sheet) {
     const si = parseInt(sheet.getAttribute('data-idx'), 10);
     sheet.querySelectorAll('td').forEach(function(td) {
-      const value = normalize(td.textContent);
+      const value = td.textContent;
       const init = td.getAttribute('data-init') || '';
       if (value !== init) edits.push({ sheet: si, ref: td.getAttribute('data-ref'), v: value });
     });
