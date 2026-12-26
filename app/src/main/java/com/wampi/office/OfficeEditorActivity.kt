@@ -86,6 +86,16 @@ class OfficeEditorActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun onEdited() {
+            mainHandler.post {
+                if (editing && !isDestroyed) {
+                    hasChanges = true
+                    updateToolbar()
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun onModeChanged(editing: Boolean) = Unit
 
         @JavascriptInterface
@@ -109,6 +119,8 @@ class OfficeEditorActivity : AppCompatActivity() {
     private var pendingBytes: ByteArray? = null
     private var pendingEdits: String? = null
     private var editing = false
+    private var editsAtEntry: String? = null
+    private lateinit var tools: EditorTools
     private var hasChanges = false
     private var busy = false
     private var pageReady = false
@@ -198,6 +210,14 @@ class OfficeEditorActivity : AppCompatActivity() {
         toolbar.addView(saveButton, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginStart = dp(1) })
         toolbar.addView(printButton, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginStart = dp(2); marginEnd = dp(4) })
         column.addView(toolbar)
+        tools = EditorTools(this).apply {
+            action("Отменить") { history("undo") }
+            action("Повторить") { history("redo") }
+            action("Поиск") { search(perform = ::findText) }
+            action("Далее") { next(perform = ::findText) }
+            show(false)
+        }
+        column.addView(tools)
         column.addView(divider())
 
         if (kind == DocKind.DOCX) {
@@ -272,6 +292,7 @@ class OfficeEditorActivity : AppCompatActivity() {
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
                 override fun onPageFinished(view: WebView?, url: String?) {
+                    view?.evaluateJavascript(editingScript, null)
                     pageReady = true
                     hideOverlay()
                     updateToolbar()
@@ -337,6 +358,29 @@ class OfficeEditorActivity : AppCompatActivity() {
         }
     }
 
+    private val editingScript by lazy {
+        assets.open("editing.js").bufferedReader().use { it.readText() }
+    }
+
+    private fun history(command: String) {
+        if (!busy && editing) {
+            webView.requestFocus()
+            webView.evaluateJavascript("document.execCommand('$command')") {
+                if (it != "true") toast("Нет доступных действий")
+            }
+        }
+    }
+
+    private fun findText(query: String, replacement: String?, @Suppress("UNUSED_PARAMETER") all: Boolean) {
+        if (busy || !editing) return
+        val sub = replacement?.let { JSONObject.quote(it) } ?: "null"
+        webView.requestFocus()
+        webView.evaluateJavascript("editorTools.find(${JSONObject.quote(query)}, $sub)") { raw ->
+            val message = decodeJavascriptString(raw)
+            if (message.isNotEmpty()) toast(message)
+        }
+    }
+
     private fun buildHtml(bytes: ByteArray): String = when (kind) {
         DocKind.DOCX -> DocxEngine.buildHtml(this, bytes)
         DocKind.XLSX -> XlsxEngine.buildHtml(this, bytes)
@@ -359,15 +403,19 @@ class OfficeEditorActivity : AppCompatActivity() {
     private fun toggleEdit() {
         if (busy || !pageReady || originalBytes == null) return
         if (!editing) {
-            webView.evaluateJavascript("enterEdit()") { _ ->
+            webView.evaluateJavascript("editorTools.begin(); true") { result ->
+                if (result != "true") {
+                    toast("Не удалось включить редактирование")
+                    return@evaluateJavascript
+                }
+                editsAtEntry = pendingEdits
                 editing = true
                 zoomBar?.show(false)
                 updateToolbar()
             }
         } else {
-            collectNow { json ->
-                pendingEdits = json
-                hasChanges = true
+            collectNow {
+                hasChanges = pendingEdits != null
                 webView.evaluateJavascript("exitEdit()") { _ ->
                     editing = false
                     zoomBar?.show(kind == DocKind.DOCX)
@@ -409,11 +457,19 @@ class OfficeEditorActivity : AppCompatActivity() {
         }
     }
 
-    private fun collectNow(onDone: (String) -> Unit) {
-        webView.evaluateJavascript("collect()") { raw ->
-            val parsed = decodeJavascriptString(raw)
-            pendingEdits = parsed
-            onDone(parsed)
+    private fun collectNow(onDone: () -> Unit) {
+        webView.evaluateJavascript("editorTools.edits()") { raw ->
+            val parsed = runCatching { JSONTokener(raw ?: "null").nextValue() as? String }.getOrNull()
+            if (parsed == null) {
+                toast("Не удалось получить изменения")
+                return@evaluateJavascript
+            }
+            pendingEdits = when (parsed) {
+                "" -> editsAtEntry
+                "[]" -> if (kind == DocKind.XLSX) null else parsed
+                else -> parsed
+            }
+            onDone()
         }
     }
 
@@ -437,16 +493,16 @@ class OfficeEditorActivity : AppCompatActivity() {
         editLabel.setTextColor(if (editing) ThemeManager.onAccent(this) else accent)
         editLabel.background = clickableBg(if (editing) accent else ThemeManager.surface(this), 14, if (editing) accent else ThemeManager.border(this), 1)
         saveButton.imageTintList = android.content.res.ColorStateList.valueOf(if (hasChanges || (pendingEdits != null && pendingEdits != "[]")) accent else textColor)
+        tools.show(editing)
         insertButton?.show(editing && kind == DocKind.DOCX)
         titleView.text = if (hasChanges) "$displayName •" else displayName
     }
 
     private fun ensureEdits(onReady: (String?) -> Unit) {
         if (editing) {
-            collectNow { json ->
-                pendingEdits = json
-                hasChanges = true
-                onReady(json)
+            collectNow {
+                hasChanges = pendingEdits != null
+                onReady(pendingEdits)
             }
         } else {
             onReady(pendingEdits)
@@ -507,10 +563,7 @@ class OfficeEditorActivity : AppCompatActivity() {
         showBusy("Сохраняем…")
         executor.execute {
             try {
-                contentResolver.openOutputStream(destination, "wt")?.use { out ->
-                    out.write(bytes)
-                    out.flush()
-                } ?: throw IllegalStateException("Нет доступа для записи")
+                contentResolver.writeDocument(destination, bytes, originalBytes.takeIf { !finishAsNew || destination == uri })
                 mainHandler.post {
                     if (isFinishing || isDestroyed) return@post
                     pendingBytes = null
@@ -972,9 +1025,14 @@ class OfficeEditorActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (busy) return
-                if (hasChanges || editing || pendingEdits != null) {
+                if (editing) collectNow { confirmExit() } else confirmExit()
+            }
+
+            private fun confirmExit() {
+                if (pendingEdits != null) {
                     MaterialAlertDialogBuilder(this@OfficeEditorActivity)
-                        .setTitle("Выйти без сохранения?")
+                        .setTitle("Сохранить изменения?")
+                        .setNeutralButton("Сохранить") { _, _ -> onSaveClicked() }
                         .setMessage("Изменения в документе не сохранены.")
                         .setNegativeButton("Остаться", null)
                         .setPositiveButton("Выйти") { _, _ -> finish() }
